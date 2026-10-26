@@ -245,7 +245,7 @@ const CONFIG = {
   VAPID_PUBLIC: 'BGf6f0QkJEnf1MhJ-mp8N5rosyh45ZPmUiHFYPTMGklqzU1PNe9f5f_LBZJpNXhP9wAoNF111jF0NeBE8sA-bRc', // push bildirim açık anahtarı
   COUNTRY: 'DE'          // U-muayeneleri & destek kaynakları için varsayılan
 };
-const APP_VERSION = '1.7.6';
+const APP_VERSION = '1.7.7';
 // Geliştirici testi: adres "?yerel" içeriyorsa Supabase'e HİÇ bağlanma (test verisi gerçek projeye karışmasın)
 if (new URLSearchParams(location.search).has('yerel')) { CONFIG.SB_URL = ''; CONFIG.SB_KEY = ''; }
 
@@ -1519,7 +1519,7 @@ function letterCard() {
   const b = baby(); const birth = birthOf(b); if (!birth || b.status !== 'born') return '';
   const n = monthsOld(birth); if (n < 1) return '';
   if (daysBetween(addMonths(birth, n), new Date()) > 6) return '';
-  return `<div class="card" style="background:linear-gradient(160deg,#fbf6ec,var(--card))"><div class="row" data-act="openLetter" data-n="${n}" style="cursor:pointer"><div style="font-size:2.2rem">💌</div><div class="grow"><h3>${esc(t('letter_ready', { name: TR.dat(TR.cap(babyName())), n }))}</h3><p class="muted small">Bu ayın anları, ilkleri ve küçük sayıları bir mektupta.</p></div></div>
+  return `<div class="card" style="background:linear-gradient(160deg,#fbf6ec,var(--card))"><div class="row" data-act="openLetter" data-n="${n}" style="cursor:pointer"><div style="font-size:2.2rem">💌</div><div class="grow"><h3>${esc(t('letter_ready', { name: TR.dat(TR.cap(babyName())), n }))}</h3><p class="muted small">Bu ayın anları ve ilkleri bir mektupta.</p></div></div>
     <div class="row" style="gap:8px;margin-top:12px"><button class="btn sm grow" data-act="openLetter" data-n="${n}">💌 Mektubu aç</button><button class="btn sm ghost grow" data-act="monthCard" data-n="${n}">🎀 ${n} aylık kartı</button></div></div>`;
 }
 function momentCard() {
@@ -1801,6 +1801,7 @@ A.openMem = d => {
     <div class="row wrap" style="gap:8px">
       <button class="btn grow" data-act="shareEntry" data-id="${e.id}">Paylaş ✨</button>
       ${e.photo_path && isParent() ? `<button class="btn ghost" data-act="fav" data-id="${e.id}">${e.data?.fav ? '♥ Favori' : '♡ Favorilere ekle'}</button>` : ''}
+      ${(e.kind === 'frame' || e.kind === 'mphoto') && e.photo_path && isParent() ? `<button class="btn ghost" data-act="frameFix" data-id="${e.id}">✂️ Kadrajı düzelt</button>` : ''}
       ${canEdit(e) && e.kind !== 'story' ? `<button class="btn ghost" data-act="editMem" data-id="${e.id}">${t('edit')}</button>` : ''}
       ${canEdit(e) && e.kind === 'story' && e.owner_id === meId() ? `<button class="btn ghost" data-act="story">${t('edit')}</button>` : ''}
     </div>`);
@@ -1980,12 +1981,6 @@ function buildLetter(n) {
     `Canım ${name},\nBir ay daha birlikte büyüdük; bugün ${n} aylıksın.`,
     `Küçük ${name},\n${n}. ay dönümün kutlu olsun. Bu ay neler yaşadık, bak:`,
   ], rnd));
-  if (!preg && canSeeCare()) {
-    const feeds = E('feed').filter(inR).length, dia = E('diaper').filter(inR).length;
-    const sl = E('sleep').filter(e => inR(e) && e.end_ts).reduce((s, e) => s + (new Date(e.end_ts) - new Date(e.ts)), 0) / 36e5;
-    const bits = []; if (feeds) bits.push(`${feeds} kez karnını doyurduk`); if (sl >= 1) bits.push(`yaklaşık ${Math.round(sl)} saat uyudun`); if (dia) bits.push(`${dia} kez bezini değiştirdik`);
-    if (bits.length) P.push(TR.cap(`bu ay ${bits.join(', ').replace(/, ([^,]*)$/, ' ve $1')}. ${pick(['Her biri, sana sarıldığımız bir an demekti.', 'Sayıları bile seninle güzel.', 'Gecenin her saatinde yanındaydık.'], rnd)}`));
-  }
   if (!preg) {
     const gr = E('growth').filter(e => new Date(e.ts) < end).sort((a, b) => new Date(a.ts) - new Date(b.ts));
     const last = gr.filter(inR).pop(), before = gr.filter(e => new Date(e.ts) < start).pop() || gr[0];
@@ -2078,6 +2073,32 @@ function frameCard(position) {
     <button class="btn sm ${urgent ? '' : 'ghost'}" data-act="frameShoot">Çek</button></div>`;
 }
 
+/* Eski sürümde küçültülerek kaydedilen karelerde kalan krem (#f3ede4) kenarı kırpar */
+async function trimFrameBorder(blob) {
+  const img = await blobImage(blob); const W = img.naturalWidth, H = img.naturalHeight;
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const cream = i => Math.abs(px[i] - 243) < 14 && Math.abs(px[i + 1] - 237) < 14 && Math.abs(px[i + 2] - 228) < 14;
+  const rowB = y => { let n = 0; for (let x = 0; x < W; x += 3) if (cream((y * W + x) * 4)) n++; return n >= Math.ceil(W / 3) * .96; };
+  const colB = x => { let n = 0; for (let y = 0; y < H; y += 3) if (cream((y * W + x) * 4)) n++; return n >= Math.ceil(H / 3) * .96; };
+  let t = 0, b = H - 1, l = 0, r = W - 1;
+  while (t < b && rowB(t)) t++; while (b > t && rowB(b)) b--; while (l < r && colB(l)) l++; while (r > l && colB(r)) r--;
+  if (t < 4 && l < 4 && H - 1 - b < 4 && W - 1 - r < 4) return blob; // çerçeve yok
+  const m = 3; t += m; l += m; b -= m; r -= m; // JPEG geçiş pikselleri
+  const o = document.createElement('canvas'); o.width = r - l + 1; o.height = b - t + 1;
+  o.getContext('2d').drawImage(c, l, t, o.width, o.height, 0, 0, o.width, o.height);
+  return new Promise(res => o.toBlob(res, 'image/jpeg', .92));
+}
+A.frameFix = async d => {
+  const e = S.entries.get(d.id); if (!e?.photo_path) return;
+  closeSheet();
+  const blob = await photoBlob(e.photo_path); if (!blob) return toast('Fotoğraf açılamadı');
+  const prev = frames().filter(f => f.id !== e.id && new Date(f.ts) < new Date(e.ts)).pop();
+  const ghost = prev ? await photoURL(prev.photo_path) : null;
+  const aligned = await alignEditor(await trimFrameBorder(blob), ghost); if (!aligned) return;
+  await saveEntry({ id: e.id, photo_path: await storePhoto(aligned) });
+  toast('Kare düzeltildi ✨'); render();
+};
 A.frameShoot = async () => {
   const fr = frames(); const prev = fr[fr.length - 1];
   const ghost = prev ? await photoURL(prev.photo_path) : null;
@@ -2151,7 +2172,10 @@ async function alignEditor(blob, ghostURL) {
       ghostURL ? 'Önceki kareyle hizala · sürükle, iki parmakla büyüt' : 'Ovale göre yerleştir · sürükle, iki parmakla büyüt');
     cam.classList.add('open');
     const stage = $('#alStage', cam), shot = $('.shotimg', cam);
-    const apply = () => { shot.style.transform = `translate(${x}px,${y}px) scale(${s})`; };
+    const apply = () => { // kare hep dolu kalsın: s ≥ 1 ve görüntü kenardan içeri kaçmaz (eski: krem çerçeve kalıyordu)
+      s = Math.max(1, s); const mx = stage.clientWidth * (s - 1) / 2, my = stage.clientHeight * (s - 1) / 2;
+      x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+      shot.style.transform = `translate(${x}px,${y}px) scale(${s})`; };
     $('#ghOp', cam)?.addEventListener('input', e => { $('.ghost2', cam).style.opacity = e.target.value / 100; });
     const snapshot = () => { const a = [...pts.values()]; const mid = a.length > 1 ? { x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2 } : a[0]; const d = a.length > 1 ? Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) : 0; return { mid, d, x, y, s }; };
     stage.addEventListener('pointerdown', e => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); g0 = snapshot(); });
@@ -2159,12 +2183,12 @@ async function alignEditor(blob, ghostURL) {
       if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const g = snapshot(); if (!g0 || !g.mid) return;
       x = g0.x + (g.mid.x - g0.mid.x); y = g0.y + (g.mid.y - g0.mid.y);
-      if (g.d && g0.d) s = Math.max(.6, Math.min(4, g0.s * g.d / g0.d));
+      if (g.d && g0.d) s = Math.max(1, Math.min(4, g0.s * g.d / g0.d));
       apply();
     });
     const up = e => { pts.delete(e.pointerId); g0 = pts.size ? snapshot() : null; };
     stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
-    stage.addEventListener('wheel', e => { e.preventDefault(); s = Math.max(.6, Math.min(4, s * (e.deltaY < 0 ? 1.04 : .96))); apply(); }, { passive: false });
+    stage.addEventListener('wheel', e => { e.preventDefault(); s = Math.max(1, Math.min(4, s * (e.deltaY < 0 ? 1.04 : .96))); apply(); }, { passive: false });
     const finish = v => { cam.classList.remove('open'); cam.innerHTML = ''; URL.revokeObjectURL(url); resolve(v); };
     cam.onclick = e => {
       const c = e.target.closest('[data-c]')?.dataset.c; if (!c) return;
