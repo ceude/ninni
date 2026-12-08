@@ -2,6 +2,77 @@
 <html lang="tr" data-theme="girl">
 <head>
 <meta charset="utf-8">
+<script>
+/* cud.labs: Ninni https://cudlabs.com/mini/ninni/ adresine taşındı.
+   Eski adreste (ceude.github.io) kayıt varsa kullanıcıdan tek dokunuş ister, yeni adresi yeni sekmede açar
+   ve tüm kayıtları (IndexedDB: girişler, bebekler, fotoğraflar, gönderilmeyi bekleyenler; localStorage: oturum)
+   postMessage ile oraya aktarır. Kayıt yoksa doğrudan yönlendirir. Yeni adreste #cudreceive ile açılırsa alır. */
+(function () {
+  var NEW = 'https://cudlabs.com/mini/ninni/', OLD_ORIGIN = 'https://ceude.github.io', NEW_ORIGIN = 'https://cudlabs.com';
+  var STORES = ['entries', 'babies', 'kv', 'blobs', 'outbox'];
+  function openDB() { return new Promise(function (res, rej) {
+    var r = indexedDB.open('ninni', 1);
+    r.onupgradeneeded = function () { var db = r.result;
+      ['entries', 'babies'].forEach(function (s) { if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' }); });
+      ['kv', 'blobs'].forEach(function (s) { if (!db.objectStoreNames.contains(s)) db.createObjectStore(s); });
+      if (!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { autoIncrement: true }); };
+    r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  function dump(db) { return Promise.all(STORES.map(function (s) { return new Promise(function (res) {
+    var out = [], t = db.transaction(s, 'readonly'); t.objectStore(s).openCursor().onsuccess = function (e) {
+      var c = e.target.result; if (c) { out.push([c.key, c.value]); c.continue(); } else res([s, out]); }; }); })); }
+  function load(db, data) { return new Promise(function (res, rej) {
+    var t = db.transaction(STORES, 'readwrite'); data.forEach(function (p) { var st = t.objectStore(p[0]);
+      p[1].forEach(function (kv) { if (st.keyPath) st.put(kv[1]); else st.put(kv[1], kv[0]); }); });
+    t.oncomplete = res; t.onerror = function () { rej(t.error); }; }); }
+  function screen(html) { document.write('<!DOCTYPE html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ninni</title>' +
+    '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#FBF6F1;color:#3a2a2a;font:17px/1.5 system-ui,-apple-system,sans-serif}' +
+    'main{max-width:380px;padding:32px;text-align:center}h1{font-size:26px;margin:0 0 10px}p{margin:0 0 22px;color:#6b5858}' +
+    'button,a.b{display:inline-block;border:0;border-radius:999px;background:#C26A85;color:#fff;font:600 17px system-ui;padding:14px 26px;cursor:pointer;text-decoration:none}' +
+    'small{display:block;margin-top:18px;color:#9a8585}</style><main id="cud">' + html + '</main><plaintext style="display:none">'); }
+
+  try {
+    if (location.hostname === 'ceude.github.io') {
+      var hasAuth = !!localStorage.getItem('ninni-auth');
+      screen('<h1>Ninni taşındı</h1><p>Kayıtların kontrol ediliyor…</p>');
+      openDB().then(dump).then(function (data) {
+        var count = data.reduce(function (n, p) { return n + p[1].length; }, 0), box = document.getElementById('cud');
+        if (!count && !hasAuth) { location.replace(NEW); return; }
+        box.innerHTML = '<h1>Ninni artık yeni adresinde</h1><p>cudlabs.com/mini/ninni. Kayıtlarını ve fotoğraflarını oraya taşımak için dokun. Yeni sekmede açılacak.</p>' +
+          '<button id="go">Kayıtlarımı taşı</button><small>Taşıma birkaç saniye sürer. Bu sekmeyi taşıma bitene kadar kapatma.</small>';
+        document.getElementById('go').onclick = function () {
+          var w = window.open(NEW + '#cudreceive', '_blank');
+          if (!w) { box.querySelector('small').textContent = 'Yeni sekme açılamadı. Açılır pencere engelini kaldırıp tekrar dene.'; return; }
+          box.querySelector('p').textContent = 'Kayıtların aktarılıyor…';
+          var ls = {}; for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); ls[k] = localStorage.getItem(k); }
+          var sent = false;
+          addEventListener('message', function (e) {
+            if (e.origin !== NEW_ORIGIN || e.source !== w) return;
+            if (e.data === 'cud-ready' && !sent) { sent = true; w.postMessage({ type: 'cud-data', ls: ls, idb: data }, NEW_ORIGIN); }
+            if (e.data === 'cud-done') {
+              box.innerHTML = '<h1>Taşındı</h1><p>Ninni artık cudlabs.com/mini/ninni adresinde, kayıtlarınla birlikte. Ana ekrana eklediysen eski kısayolu silip yenisini ekle.</p><a class="b" href="' + NEW + '">Ninni’yi aç</a>';
+              try { navigator.serviceWorker && navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) {
+                if (r.scope.indexOf('/ninni/') > -1) { r.pushManager.getSubscription().then(function (s) { s && s.unsubscribe(); }); r.unregister(); } }); }); } catch (_) { }
+            }
+          });
+        };
+      }).catch(function () { location.replace(NEW); });
+      return;
+    }
+    if (location.hash === '#cudreceive' && window.opener) {
+      screen('<h1>Ninni</h1><p>Kayıtların aktarılıyor…</p>');
+      var tick = setInterval(function () { try { window.opener.postMessage('cud-ready', OLD_ORIGIN); } catch (_) { } }, 400);
+      addEventListener('message', function (e) {
+        if (e.origin !== OLD_ORIGIN || !e.data || e.data.type !== 'cud-data') return;
+        clearInterval(tick);
+        var ls = e.data.ls || {}; for (var k in ls) if (localStorage.getItem(k) === null) localStorage.setItem(k, ls[k]);
+        openDB().then(function (db) { return load(db, e.data.idb || []); }).then(function () {
+          e.source.postMessage('cud-done', OLD_ORIGIN); location.replace(location.pathname);
+        }).catch(function (err) { document.getElementById('cud').innerHTML = '<h1>Aktarılamadı</h1><p>' + err + '</p>'; });
+      });
+    }
+  } catch (e) { }
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ninni</title>
 <meta name="description" content="Ninni · Minik Defter">
@@ -1138,7 +1209,7 @@ A.addDevice = async (_, btn) => {
     <p class="muted">Bilgisayarında, tabletinde ya da ana ekrandaki Ninni'de aynı hesabı aç. Bu telefon da açık kalır.</p>
     <div class="card center"><div style="font-size:2.2rem;font-weight:800;letter-spacing:.18em">${pretty}</div><p class="muted small">10 dakika geçerli · tek kullanımlık</p></div>
     <div class="card soft stack small">
-      <div class="row"><span class="pill">1</span><span>Yeni cihazda <b>ceude.github.io/ninni</b> adresini aç</span></div>
+      <div class="row"><span class="pill">1</span><span>Yeni cihazda <b>cudlabs.com/mini/ninni</b> adresini aç</span></div>
       <div class="row"><span class="pill">2</span><span><b>"Bu hesap başka cihazımda açık"</b>a dokun</span></div>
       <div class="row"><span class="pill">3</span><span>Bu kodu yaz → aynı hesap orada da açılır</span></div>
     </div>
